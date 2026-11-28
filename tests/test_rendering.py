@@ -1,6 +1,7 @@
 """Key rendering: colour parsing, image size, press flash, device JPEG encoding."""
 import io
 
+import pytest
 from PIL import Image, ImageStat
 
 from fifine_deck import rendering
@@ -214,3 +215,89 @@ def test_render_key_survives_a_decompression_bomb(tmp_path, monkeypatch):
     monkeypatch.setattr(Image, "open", bomb)
     img = rendering.render_key(96, label="X", icon_path=str(icon))
     assert img.size == (96, 96)                          # rendered, did not raise
+
+
+# -- emoji labels ------------------------------------------------------------
+
+needs_emoji_font = pytest.mark.skipif(rendering._emoji_font() is None,
+                                      reason="no colour emoji font installed")
+
+
+def _max_saturation(img):
+    return max(s for _, s, _ in img.convert("HSV").getdata())
+
+
+@needs_emoji_font
+def test_emoji_label_is_drawn_in_colour():
+    """White text on black is greyscale; a red apple only appears if the
+    emoji font drew it, rather than the text font drawing a white tofu box."""
+    img = rendering.render_key(100, bg_color="#000000", text_color="#ffffff",
+                               label="🍎 Apple")
+    assert _max_saturation(img) > 150
+
+
+@needs_emoji_font
+def test_runs_keep_multi_codepoint_emoji_together():
+    family = "👨‍👩‍👧"
+    thumbs = "👍🏽"
+    flag = "🇺🇸"
+    keycap = "1️⃣"
+    runs = rendering._runs(f"Hi {family}{thumbs} {flag} {keycap} ok")
+    assert runs == [("Hi ", False), (family + thumbs, True), (" ", False),
+                    (flag, True), (" ", False), (keycap, True), (" ok", False)]
+
+
+def test_runs_without_an_emoji_font_are_plain_text(monkeypatch):
+    monkeypatch.setattr(rendering, "_emoji_font", lambda: None)
+    assert rendering._runs("🎵 Music") == [("🎵 Music", False)]
+    img = rendering.render_key(100, bg_color="#000000", label="🍎 Apple")
+    assert img.size == (100, 100)
+    assert _max_saturation(img) < 30
+
+
+@needs_emoji_font
+def test_long_emoji_label_still_fits_the_key():
+    img = rendering.render_key(72, bg_color="#000000",
+                               label="🎵🎶🎸🥁🎹🎺🎻 band practice tonight")
+    assert img.size == (72, 72)
+
+
+@needs_emoji_font
+@pytest.mark.parametrize("label", ["🎵", "👍🏽", "👨‍👩‍👧", "🇺🇸", "1️⃣"])
+def test_single_emoji_is_detected(label):
+    assert rendering._is_single_emoji(label)
+
+
+@needs_emoji_font
+@pytest.mark.parametrize("label", ["☕❤️", "🎮 Game", "Mute", "🎵 🎶"])
+def test_not_a_single_emoji(label):
+    assert not rendering._is_single_emoji(label)
+
+
+def _coloured_rows(img, min_sat=100):
+    hsv = img.convert("HSV")
+    return [y for y in range(img.height)
+            if any(hsv.getpixel((x, y))[1] > min_sat for x in range(img.width))]
+
+
+@needs_emoji_font
+def test_lone_emoji_without_icon_fills_the_key():
+    big = _coloured_rows(rendering.render_key(100, bg_color="#000000", label="🍎"))
+    small = _coloured_rows(rendering.render_key(100, bg_color="#000000", label="🍎 x"))
+    assert max(big) - min(big) > 70           # icon-sized: ~84% of the key
+    assert max(small) - min(small) < 40       # label-sized
+
+
+@needs_emoji_font
+def test_surrounding_whitespace_still_counts_as_lone_emoji():
+    rows = _coloured_rows(rendering.render_key(100, bg_color="#000000", label=" 🍎\n"))
+    assert max(rows) - min(rows) > 70
+
+
+@needs_emoji_font
+def test_lone_emoji_with_an_icon_stays_a_small_label(tmp_path):
+    icon = tmp_path / "icon.png"
+    Image.new("RGB", (32, 32), (128, 128, 128)).save(icon)
+    img = rendering.render_key(100, bg_color="#000000", label="🍎", icon_path=str(icon))
+    rows = _coloured_rows(img)
+    assert rows and min(rows) > 60            # only the label strip at the bottom
