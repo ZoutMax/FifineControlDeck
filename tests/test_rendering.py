@@ -1,6 +1,7 @@
 """Key rendering: colour parsing, image size, press flash, device JPEG encoding."""
 import io
 
+import pytest
 from PIL import Image, ImageStat
 
 from fifine_deck import rendering
@@ -214,3 +215,31 @@ def test_render_key_survives_a_decompression_bomb(tmp_path, monkeypatch):
     monkeypatch.setattr(Image, "open", bomb)
     img = rendering.render_key(96, label="X", icon_path=str(icon))
     assert img.size == (96, 96)                          # rendered, did not raise
+
+
+def _red_rows(img):
+    return [y for y in range(img.height)
+            if any(img.getpixel((x, y))[0] > 200 and img.getpixel((x, y))[1] < 80
+                   for x in range(img.width))]
+
+
+def _white_rows(img):
+    return [y for y in range(img.height)
+            if any(min(img.getpixel((x, y))) > 200 for x in range(img.width))]
+
+
+@pytest.mark.parametrize("pos", ["bottom", "top"])
+def test_label_position_stacks_label_and_icon(tmp_path, pos):
+    img = rendering.render_key(100, label="Hi", bg_color="#000000",
+                               icon_path=_icon(tmp_path), label_pos=pos)
+    icon_rows, text_rows = _red_rows(img), _white_rows(img)
+    assert icon_rows and text_rows
+    if pos == "top":
+        assert max(text_rows) < min(icon_rows)
+    else:
+        assert max(icon_rows) < min(text_rows)
+
+
+def test_label_position_is_ignored_without_an_icon():
+    assert (rendering.render_key(100, label="Hi", label_pos="top").tobytes()
+            == rendering.render_key(100, label="Hi").tobytes())

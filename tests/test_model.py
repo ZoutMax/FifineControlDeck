@@ -850,3 +850,12 @@ def test_a_non_utf8_config_is_quarantined_not_fatal(tmp_path):
     cfg = DeckConfig.load(str(p))
     assert cfg.profiles                              # started with defaults
     assert (tmp_path / "c.json.corrupt").exists()    # original kept intact
+
+
+def test_label_position_round_trips_and_defaults_to_bottom():
+    from fifine_deck.model import KeyConfig
+    assert "label_pos" not in KeyConfig(label="L").to_dict()
+    assert KeyConfig.from_dict({"label": "L"}).label_pos == "bottom"
+    top = KeyConfig(label="L", label_pos="top")
+    assert KeyConfig.from_dict(top.to_dict()).label_pos == "top"
+    assert KeyConfig.from_dict({"label_pos": "sideways"}).label_pos == "bottom"

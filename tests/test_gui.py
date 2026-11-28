@@ -2115,3 +2115,29 @@ def test_a_bare_form_step_survives_an_unrelated_edit(win):
     inner = step.get("action", step)
     assert inner.get("type") == "run_command", f"sub-action destroyed: {step}"
     assert inner.get("params", {}).get("command") == "echo hello"
+
+
+def test_label_position_button_toggles_the_key(qapp):
+    from fifine_deck.gui.widgets import ActionEditor
+    from fifine_deck.model import KeyConfig
+    kc = KeyConfig(label="L")
+    ed = ActionEditor()
+    ed.set_key(kc, 1)
+    assert not ed.label_pos_btn.isChecked()
+    ed.label_pos_btn.click()
+    assert kc.label_pos == "top"
+    assert "above" in ed.label_pos_btn.toolTip()
+    ed.label_pos_btn.click()
+    assert kc.label_pos == "bottom"
+
+
+def test_selecting_a_key_shows_its_label_position_without_editing_it(qapp):
+    from fifine_deck.gui.widgets import ActionEditor
+    from fifine_deck.model import KeyConfig
+    ed = ActionEditor()
+    fired = []
+    ed.changed.connect(lambda: fired.append(1))
+    ed.set_key(KeyConfig(label="L", label_pos="top"), 1)
+    assert ed.label_pos_btn.isChecked() and not fired
+    ed.clear()
+    assert not ed.label_pos_btn.isChecked()
