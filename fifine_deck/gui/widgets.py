@@ -159,6 +159,7 @@ class KeyButton(QToolButton):
     actionDropped = pyqtSignal(int, str)   # (index, action_type)
     keyMoved = pyqtSignal(int, int)        # (source_index, target_index) swap
     openFolder = pyqtSignal(int)           # double-click to enter a folder key
+    menuRequested = pyqtSignal(int, QPoint)  # (index, global position) right-click
 
     def __init__(self, index: int, size: int = 96):
         super().__init__()
@@ -169,6 +170,9 @@ class KeyButton(QToolButton):
         self.setIconSize(QSize(size, size))
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.setAcceptDrops(True)
+        # QToolButton defaults to TabFocus, so clicking a key left focus where
+        # it was and the grid's Ctrl+C/X/V shortcuts never saw the keypress.
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._base_qss = (
             "QToolButton{border:2px solid #333;border-radius:10px;background:#0b0b12;}"
             "QToolButton:checked{border:2px solid #1551ff;}"
@@ -214,6 +218,10 @@ class KeyButton(QToolButton):
         if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.position().toPoint()
         super().mousePressEvent(e)
+
+    def contextMenuEvent(self, e):
+        self.menuRequested.emit(self.index, e.globalPos())
+        e.accept()
 
     def mouseDoubleClickEvent(self, e):
         self.openFolder.emit(self.index)
