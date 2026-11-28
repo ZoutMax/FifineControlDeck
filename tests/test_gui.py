@@ -2115,3 +2115,274 @@ def test_a_bare_form_step_survives_an_unrelated_edit(win):
     inner = step.get("action", step)
     assert inner.get("type") == "run_command", f"sub-action destroyed: {step}"
     assert inner.get("params", {}).get("command") == "echo hello"
+
+
+# -- copy / cut / paste / clear from the key context menu --------------------
+
+def _two_pages(cfg, c):
+    """Return (page1, page2) with page 1 shown in the grid."""
+    p1 = cfg.active_profile().pages[0]
+    p2 = mw.Page(name="P2")
+    cfg.active_profile().pages.append(p2)
+    return p1, p2
+
+
+def _show_page(w, c, i):
+    c.page_index = i
+    c.on_page_changed()
+    QApplication.processEvents()
+
+
+@pytest.fixture
+def keyring(monkeypatch):
+    """An in-memory keyring behind secret_store, so pastes can clone secrets."""
+    from fifine_deck import secret_store
+    store: dict[str, str] = {}
+    ids = iter(f"pw-new{n}" for n in range(100))
+    monkeypatch.setattr(secret_store, "get", lambda sid: store.get(sid))
+    monkeypatch.setattr(secret_store, "new_id", lambda: next(ids))
+
+    def put(sid, value):
+        store[sid] = value
+        return True
+
+    def delete(sid):
+        store.pop(sid, None)
+        return True
+
+    monkeypatch.setattr(secret_store, "store", put)
+    monkeypatch.setattr(secret_store, "delete", delete)
+    return store
+
+
+def test_copy_on_one_page_pastes_onto_another(win):
+    w, cfg, c = win
+    p1, p2 = _two_pages(cfg, c)
+    src = p1.key(3)
+    src.label, src.bg_color = "Mute", "#ff0000"
+    src.action = mw.Action("hotkey", {"keys": "ctrl+m"})
+
+    w._copy_key(3)
+    _show_page(w, c, 1)
+    w._paste_key(5)
+
+    pasted = p2.keys[5]
+    assert (pasted.label, pasted.bg_color, pasted.action) == \
+        ("Mute", "#ff0000", mw.Action("hotkey", {"keys": "ctrl+m"}))
+    assert pasted is not src
+    assert p1.keys[3] is src, "copy must leave the source in place"
+    assert w.selected_index == 5, "the editor should follow the pasted key"
+
+
+def test_copy_is_a_snapshot_of_the_key_at_copy_time(win):
+    w, cfg, c = win
+    p1 = cfg.active_profile().pages[0]
+    p1.key(1).label = "before"
+    w._copy_key(1)
+    p1.key(1).label = "after"
+    w._paste_key(2)
+    assert p1.keys[2].label == "before"
+
+
+def test_each_paste_is_independent(win):
+    w, cfg, c = win
+    p1 = cfg.active_profile().pages[0]
+    p1.key(1).action = mw.Action("multi", {"steps": [{"type": "none"}]})
+    w._copy_key(1)
+    w._paste_key(2)
+    w._paste_key(3)
+    p1.keys[2].action.params["steps"].append({"type": "none"})
+    assert len(p1.keys[3].action.params["steps"]) == 1
+
+
+def test_cut_removes_the_key_and_paste_moves_it_to_another_page(win):
+    w, cfg, c = win
+    p1, p2 = _two_pages(cfg, c)
+    p1.key(4).label = "Move me"
+
+    w._cut_key(4)
+    assert p1.keys.get(4, mw.KeyConfig()).is_empty()
+    _show_page(w, c, 1)
+    w._paste_key(1)
+    assert p2.keys[1].label == "Move me"
+
+
+def test_copying_or_cutting_an_empty_key_keeps_the_clipboard(win):
+    w, cfg, c = win
+    cfg.active_profile().pages[0].key(1).label = "kept"
+    w._copy_key(1)
+    w._copy_key(9)
+    w._cut_key(9)
+    w._paste_key(2)
+    assert cfg.active_profile().pages[0].keys[2].label == "kept"
+
+
+def test_pasting_over_a_folder_with_content_asks_first(win):
+    w, cfg, c = win
+    page = cfg.active_profile().pages[0]
+    page.key(1).label = "new"
+    target = page.key(2)
+    target.action = mw.Action("open_folder", {})
+    w._ensure_folder(target)
+    target.folder.pages[0].key(1).label = "inside"
+
+    w._copy_key(1)
+    _AutoBox.answer = QMessageBox.StandardButton.No
+    w._paste_key(2)
+    assert len(_AutoBox.questions) == 1
+    assert page.keys[2] is target, "declining must keep the folder"
+
+    _AutoBox.answer = QMessageBox.StandardButton.Yes
+    w._paste_key(2)
+    assert page.keys[2].label == "new" and page.keys[2].folder is None
+
+
+def test_pasted_password_key_gets_its_own_secret(win, keyring):
+    """Sharing the secret_id would make the paste's password editor rewrite
+    the original's keyring entry."""
+    w, cfg, c = win
+    keyring["pw-orig"] = "s3cret"
+    page = cfg.active_profile().pages[0]
+    page.key(1).action = mw.Action("password", {"secret_id": "pw-orig"})
+
+    w._copy_key(1)
+    w._paste_key(2)
+
+    new_sid = page.keys[2].action.params["secret_id"]
+    assert new_sid != "pw-orig"
+    assert keyring[new_sid] == "s3cret"
+    assert _AutoBox.warns == []
+
+
+def test_paste_shares_the_secret_and_warns_when_the_keyring_refuses(win, keyring,
+                                                                   monkeypatch):
+    from fifine_deck import secret_store
+    w, cfg, c = win
+    keyring["pw-orig"] = "s3cret"
+    monkeypatch.setattr(secret_store, "store", lambda sid, v: False)
+    page = cfg.active_profile().pages[0]
+    page.key(1).action = mw.Action("password", {"secret_id": "pw-orig"})
+
+    w._copy_key(1)
+    w._paste_key(2)
+
+    assert page.keys[2].action.params["secret_id"] == "pw-orig", \
+        "dropping the id would silently break the pasted key"
+    assert len(_AutoBox.warns) == 1
+
+
+def test_a_cut_password_key_keeps_its_secret_until_it_is_pasted(win, keyring,
+                                                                 monkeypatch):
+    """The cut key is gone from the config, so the reap would delete its
+    secret on the next save and the paste would have nothing to clone."""
+    w, cfg, c = win
+    monkeypatch.setattr(cfg, "save", lambda *a, **k: None)
+    keyring["pw-orig"] = "s3cret"
+    page = cfg.active_profile().pages[0]
+    page.key(1).action = mw.Action("password", {"secret_id": "pw-orig"})
+    w._autosave()                          # the reap now owns pw-orig
+
+    w._cut_key(1)
+    w._autosave()
+    assert keyring.get("pw-orig") == "s3cret"
+
+    w._paste_key(2)
+    assert keyring[page.keys[2].action.params["secret_id"]] == "s3cret"
+
+    page.key(3).label = "something else"
+    w._copy_key(3)                         # the cut key leaves the clipboard
+    w._autosave()
+    assert "pw-orig" not in keyring, "the unpinned secret should be reaped"
+
+
+def test_clearing_a_paste_before_any_save_still_reaps_its_secret(win, keyring,
+                                                                  monkeypatch):
+    w, cfg, c = win
+    monkeypatch.setattr(cfg, "save", lambda *a, **k: None)
+    keyring["pw-orig"] = "s3cret"
+    page = cfg.active_profile().pages[0]
+    page.key(1).action = mw.Action("password", {"secret_id": "pw-orig"})
+    w._autosave()
+
+    w._copy_key(1)
+    w._paste_key(2)
+    new_sid = page.keys[2].action.params["secret_id"]
+    w._clear_key(2)
+    w._autosave()
+    assert new_sid not in keyring
+    assert keyring["pw-orig"] == "s3cret", "still on the clipboard and key 1"
+
+
+def test_quit_reaps_secrets_held_only_by_the_clipboard(win, keyring, monkeypatch):
+    w, cfg, c = win
+    monkeypatch.setattr(cfg, "save", lambda *a, **k: None)
+    monkeypatch.setattr(c, "stop", lambda: None)
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: None))
+    keyring["pw-orig"] = "s3cret"
+    page = cfg.active_profile().pages[0]
+    page.key(1).action = mw.Action("password", {"secret_id": "pw-orig"})
+    w._autosave()
+
+    w._cut_key(1)
+    w._quit()
+    assert "pw-orig" not in keyring
+
+
+def _menu_items(menu):
+    return {a.text(): a for a in menu.actions() if not a.isSeparator()}
+
+
+def test_menu_enables_only_what_applies(win):
+    w, cfg, c = win
+    items = _menu_items(w._build_key_menu(1))
+    assert [k for k, a in items.items() if a.isEnabled()] == []
+
+    cfg.active_profile().pages[0].key(1).label = "x"
+    w._copy_key(1)
+    items = _menu_items(w._build_key_menu(1))
+    assert all(a.isEnabled() for a in items.values())
+    items = _menu_items(w._build_key_menu(2))
+    assert [k for k, a in items.items() if a.isEnabled()] == ["Paste"]
+
+
+def test_menu_clear_key_does_what_the_clear_button_does(win, monkeypatch):
+    w, cfg, c = win
+    kc = cfg.active_profile().pages[0].key(3)
+    kc.label = "gone"
+    kc.action = mw.Action("open_folder", {})
+    w._ensure_folder(kc)
+    kc.folder.pages[0].key(1).label = "inside"
+    monkeypatch.setattr(mw.QMenu, "exec",
+                        lambda self, pos: _menu_items(self)["Clear key"])
+
+    _AutoBox.answer = QMessageBox.StandardButton.Yes
+    w._on_key_menu(3, None)
+
+    assert len(_AutoBox.questions) == 1, "the folder confirmation must still run"
+    assert kc.is_empty()
+
+
+def test_menu_choice_is_dropped_if_the_page_changed_while_open(win, monkeypatch):
+    w, cfg, c = win
+    p1, p2 = _two_pages(cfg, c)
+    p1.key(1).label = "copied"
+    w._copy_key(1)
+    p2.key(2).label = "keep me"
+
+    def exec_and_switch(self, pos):
+        _show_page(w, c, 1)
+        return _menu_items(self)["Paste"]
+
+    monkeypatch.setattr(mw.QMenu, "exec", exec_and_switch)
+    w._on_key_menu(2, None)
+    assert p2.keys[2].label == "keep me"
+
+
+def test_shortcut_acts_on_the_selected_key_only(win):
+    w, cfg, c = win
+    cfg.active_profile().pages[0].key(1).label = "x"
+    w._on_key_shortcut(w._copy_key)
+    assert w._key_clipboard is None, "no selection: nothing to copy"
+    w._on_key_selected(1)
+    w._on_key_shortcut(w._copy_key)
+    assert w._key_clipboard.label == "x"

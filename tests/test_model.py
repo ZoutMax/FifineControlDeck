@@ -8,7 +8,8 @@ import os
 import pytest
 
 from fifine_deck.model import (Action, CONFIG_VERSION, DeckConfig, Folder,
-                                KeyConfig, iter_command_actions,
+                                KeyConfig, KnobConfig, Page, clone_key,
+                                iter_command_actions,
                                 iter_config_secret_ids, iter_key_secret_ids)
 
 
@@ -850,3 +851,76 @@ def test_a_non_utf8_config_is_quarantined_not_fatal(tmp_path):
     cfg = DeckConfig.load(str(p))
     assert cfg.profiles                              # started with defaults
     assert (tmp_path / "c.json.corrupt").exists()    # original kept intact
+
+
+# -- clone_key (copy / paste) -------------------------------------------------
+
+def _folder_key():
+    inner = Page(name="Inner")
+    inner.key(1).label = "deep"
+    inner_folder_key = KeyConfig(label="Sub", action=Action("open_folder", {}),
+                                 folder=Folder(name="Sub", pages=[inner]))
+    outer = Page(name="Outer")
+    outer.keys[2] = inner_folder_key
+    return KeyConfig(label="Top", action=Action("open_folder", {}),
+                     folder=Folder(name="Top", pages=[outer]))
+
+
+def test_clone_key_does_not_share_multi_step_lists():
+    """Action.params holds raw step lists; a shallow copy would let an edit to
+    the pasted key's steps rewrite the original's."""
+    kc = KeyConfig(action=Action("multi", {"steps": [
+        {"action": {"type": "hotkey", "params": {"keys": "ctrl+c"}}}]}))
+    dup = clone_key(kc)
+    dup.action.params["steps"][0]["action"]["params"]["keys"] = "ctrl+v"
+    dup.action.params["steps"].append({"action": {"type": "none"}})
+    assert kc.action.params["steps"] == [
+        {"action": {"type": "hotkey", "params": {"keys": "ctrl+c"}}}]
+
+
+def test_clone_key_gives_every_nested_folder_and_page_a_new_id():
+    kc = _folder_key()
+    dup = clone_key(kc)
+
+    def ids(k):
+        out = []
+        stack = [k]
+        while stack:
+            x = stack.pop()
+            if x.folder is not None:
+                out.append(x.folder.id)
+                for p in x.folder.pages:
+                    out.append(p.id)
+                    stack.extend(p.keys.values())
+        return out
+
+    assert len(ids(dup)) == len(ids(kc)) == 4
+    assert not set(ids(dup)) & set(ids(kc))
+    assert dup.folder.pages[0].keys[2].folder.pages[0].key(1).label == "deep"
+
+
+def test_clone_key_remaps_every_secret_it_references():
+    """Action, hold action, a multi-step sub-action, and a key and knob inside
+    a folder: missing any one leaves the paste sharing that secret."""
+    page = Page()
+    page.key(1).action = Action("password", {"secret_id": "pw-folder-key"})
+    page.knobs[1] = KnobConfig(left=Action("password", {"secret_id": "pw-knob"}))
+    kc = KeyConfig(
+        action=Action("multi", {"steps": [
+            {"action": {"type": "password", "params": {"secret_id": "pw-step"}}}]}),
+        hold_action=Action("password", {"secret_id": "pw-hold"}),
+        folder=Folder(pages=[page]))
+
+    dup = clone_key(kc, lambda sid: "new-" + sid)
+
+    assert sorted(iter_key_secret_ids(dup)) == [
+        "new-pw-folder-key", "new-pw-hold", "new-pw-knob", "new-pw-step"]
+    assert sorted(iter_key_secret_ids(kc)) == [
+        "pw-folder-key", "pw-hold", "pw-knob", "pw-step"]
+
+
+def test_clone_key_leaves_cleartext_passwords_alone():
+    """Without a keyring the password lives in params; there is no id to remap."""
+    kc = KeyConfig(action=Action("password", {"password": "hunter2"}))
+    dup = clone_key(kc, lambda sid: pytest.fail("no secret_id to remap"))
+    assert dup.action.params == {"password": "hunter2"}

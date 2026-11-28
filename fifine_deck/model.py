@@ -11,6 +11,7 @@ User icons at:    ~/.config/fifine-control-deck/icons/
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -760,6 +761,60 @@ def iter_key_secret_ids(kc):
     folder = getattr(kc, "folder", None)
     if folder is not None:
         yield from _iter_pages_secret_ids(getattr(folder, "pages", []))
+
+
+def _iter_key_actions(kc):
+    """Yield every Action a key owns: its action, hold action, and every key
+    and knob action inside its folder, through any depth of nesting."""
+    stack = [kc]
+    while stack:
+        k = stack.pop()
+        yield k.action
+        yield k.hold_action
+        if k.folder is None:
+            continue
+        for page in k.folder.pages:
+            stack.extend(page.keys.values())
+            for kn in page.knobs.values():
+                yield kn.press
+                yield kn.left
+                yield kn.right
+
+
+def clone_key(kc, remap_secret=None):
+    """An independent copy of `kc`, for pasting it somewhere else.
+
+    Deep, because Action.params holds multi-step lists that a shallow copy
+    would share between the original and the paste. Every nested folder and
+    page gets a fresh id: page ids tag monitor frames and drag payloads, so
+    two pages sharing one would accept each other's.
+
+    `remap_secret(old_id) -> new_id` is applied to every keyring secret_id the
+    copy references. Without it, editing the pasted key's password would
+    rewrite the original key's secret too, since both would store under the
+    same id.
+    """
+    dup = copy.deepcopy(kc)
+    stack = [dup]
+    while stack:
+        k = stack.pop()
+        if k.folder is None:
+            continue
+        k.folder.id = _new_id()
+        for page in k.folder.pages:
+            page.id = _new_id()
+            stack.extend(page.keys.values())
+    if remap_secret is None:
+        return dup
+    for a in _iter_key_actions(dup):
+        targets = [a.params] if a.type == "password" else []
+        targets += [inner.get("params") for inner in _iter_step_action_dicts(a.params)
+                    if inner.get("type") == "password"]
+        for params in targets:
+            if isinstance(params, dict) and isinstance(params.get("secret_id"), str) \
+                    and params["secret_id"]:
+                params["secret_id"] = remap_secret(params["secret_id"])
+    return dup
 
 
 def iter_config_secret_ids(config):

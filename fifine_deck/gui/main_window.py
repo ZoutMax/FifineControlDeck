@@ -6,7 +6,7 @@ import logging
 import os
 
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QTimer
-from PyQt6.QtGui import QAction, QIcon, QPixmap
+from PyQt6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QGridLayout, QVBoxLayout, QHBoxLayout, QLabel,
     QComboBox, QPushButton, QSlider, QInputDialog, QMessageBox, QDockWidget,
@@ -16,7 +16,8 @@ from PyQt6.QtWidgets import (
 from .. import rendering, assets
 from ..device import DEVICE_PROFILE
 from ..model import (DeckConfig, Profile, Page, KeyConfig, Action, Folder,
-                     iter_config_secret_ids, _next_backup_path,
+                     clone_key, iter_config_secret_ids, iter_key_secret_ids,
+                     _folder_loss_summary, _next_backup_path,
                      _page_loss_summary)
 from ..actions import default_icon_for
 from ..controller import DeckController
@@ -49,6 +50,10 @@ class MainWindow(QMainWindow):
         # was changed away) so they do not orphan in the keyring. Reconciled
         # against the WHOLE config, so a secret still used elsewhere is kept.
         self._owned_secret_ids: set[str] = set(iter_config_secret_ids(config))
+        # A copied or cut key, held in the app rather than the system clipboard
+        # because it references keyring secrets by id. It is a snapshot: later
+        # edits to the source key do not change what gets pasted.
+        self._key_clipboard: KeyConfig | None = None
 
         self.setWindowTitle("fifine Control Deck")
         self.resize(1000, 620)
@@ -476,6 +481,14 @@ class MainWindow(QMainWindow):
         # drift apart into big empty bands. Alignment keeps the panel at its
         # size hint (keys packed at `spacing`) and centres it instead.
         center.addWidget(self.grid_host, 0, Qt.AlignmentFlag.AlignCenter)
+        # Scoped to the grid so Ctrl+C/X/V in the editor's text fields keep
+        # their usual meaning.
+        for seq, slot in [(QKeySequence.StandardKey.Copy, self._copy_key),
+                          (QKeySequence.StandardKey.Cut, self._cut_key),
+                          (QKeySequence.StandardKey.Paste, self._paste_key)]:
+            sc = QShortcut(QKeySequence(seq), self.grid_host)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(lambda slot=slot: self._on_key_shortcut(slot))
         wrap = QWidget()
         wrap.setLayout(center)
         root.addWidget(wrap, 1)
@@ -581,6 +594,7 @@ class MainWindow(QMainWindow):
             btn.actionDropped.connect(self._on_action_dropped)
             btn.keyMoved.connect(self._on_key_moved)
             btn.openFolder.connect(self._on_open_folder)
+            btn.menuRequested.connect(self._on_key_menu)
             self.grid.addWidget(btn, r, c)
             self.buttons[idx] = btn
         self._refresh_all_previews()
@@ -913,6 +927,149 @@ class MainWindow(QMainWindow):
         self._on_key_selected(index)
         self._queue_save()
 
+    # -- copy / cut / paste ------------------------------------------------
+    def _flash_status(self, msg: str):
+        bar = self.statusBar()
+        if bar is not None:
+            bar.showMessage(msg)
+        QTimer.singleShot(4000, self._set_status)
+
+    def _build_key_menu(self, index: int) -> QMenu:
+        menu = QMenu(self)
+        occupied = not self._page().keys.get(index, KeyConfig()).is_empty()
+        for text, seq, slot, enabled in [
+                ("Copy", QKeySequence.StandardKey.Copy, self._copy_key, occupied),
+                ("Cut", QKeySequence.StandardKey.Cut, self._cut_key, occupied),
+                ("Paste", QKeySequence.StandardKey.Paste, self._paste_key,
+                 self._key_clipboard is not None),
+                (None, None, None, False),
+                ("Clear key", None, self._clear_key, occupied)]:
+            if text is None:
+                menu.addSeparator()
+                continue
+            act = QAction(text, menu)
+            if seq is not None:
+                act.setShortcut(QKeySequence(seq))
+            act.setData(slot)
+            act.setEnabled(enabled)
+            menu.addAction(act)
+        return menu
+
+    def _clear_key(self, index: int):
+        # Through the editor so the menu and the "Clear key" button share one
+        # path, folder confirmation included.
+        self._on_key_selected(index)
+        self.editor._clear_key()
+
+    def _on_key_menu(self, index: int, pos):
+        self._on_key_selected(index)
+        page = self._page()
+        menu = self._build_key_menu(index)
+        try:
+            chosen = menu.exec(pos)
+        finally:
+            menu.deleteLater()
+        if chosen is None:
+            return
+        # exec() runs a nested event loop: a page switch pushed by the deck
+        # while the menu is open would otherwise aim the choice at the same
+        # slot on a different page.
+        if self._page() is not page:
+            self._flash_status("The page changed while the menu was open; nothing was done.")
+            return
+        chosen.data()(index)
+
+    def _on_key_shortcut(self, slot):
+        if self.selected_index is None:
+            self._flash_status("Select a key first.")
+            return
+        slot(self.selected_index)
+
+    def _key_changed(self, index: int):
+        self.buttons[index].update_preview(self._page().keys.get(index, KeyConfig()))
+        if self.controller.connected:
+            self.controller.render_key(index)
+            self.controller.refresh()
+        self._on_key_selected(index)
+        self._queue_save()
+
+    def _copy_key(self, index: int):
+        kc = self._page().keys.get(index)
+        if kc is None or kc.is_empty():
+            return
+        self._key_clipboard = clone_key(kc)
+        self._flash_status(f"Copied key {index}.")
+
+    def _cut_key(self, index: int):
+        page = self._page()
+        kc = page.keys.get(index)
+        if kc is None or kc.is_empty():
+            return
+        # No confirmation even for a folder: it moves to the clipboard intact,
+        # and its secrets stay pinned there (see _reap_orphan_secrets).
+        self._key_clipboard = page.keys.pop(index)
+        self._key_changed(index)
+        self._flash_status(f"Cut key {index}.")
+
+    def _paste_key(self, index: int):
+        if self._key_clipboard is None:
+            return
+        page = self._page()
+        old = page.keys.get(index)
+        if old is not None and old.folder is not None:
+            inner = _folder_loss_summary(old.folder)
+            if inner:
+                if QMessageBox.question(
+                        self, "Paste key",
+                        f"This key holds a folder containing {inner}.\n\n"
+                        f"Pasting over it deletes the folder and everything in "
+                        f"it. This cannot be undone.\n\nPaste anyway?"
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                if self._page() is not page or page.keys.get(index) is not old:
+                    QMessageBox.information(
+                        self, "Paste key",
+                        "The key changed while the question was open, so "
+                        "nothing was pasted.")
+                    return
+        shared: list[str] = []
+        page.keys[index] = clone_key(self._key_clipboard,
+                                     self._secret_cloner(shared))
+        self._key_changed(index)
+        if shared:
+            QMessageBox.warning(
+                self, "Paste key",
+                "The keyring could not store a copy of this key's password, "
+                "so the pasted key shares the original's. Changing the "
+                "password on either key changes it on both.")
+        self._flash_status(f"Pasted into key {index}.")
+
+    def _secret_cloner(self, shared: list[str]):
+        """A remap for clone_key that stores each secret again under a new id.
+
+        Falls back to the original id (recorded in `shared`) when the secret
+        cannot be read or written: two keys sharing a secret is safe for the
+        reap, which counts references across the whole config, whereas
+        dropping the id would silently break the pasted key.
+        """
+        from .. import secret_store
+        mapping: dict[str, str] = {}
+
+        def remap(sid: str) -> str:
+            if sid not in mapping:
+                value = secret_store.get(sid)
+                new = secret_store.new_id()
+                if value is not None and secret_store.store(new, value):
+                    mapping[sid] = new
+                    # Owned now, so a paste that is cleared again before the
+                    # next save is still reaped.
+                    self._owned_secret_ids.add(new)
+                else:
+                    mapping[sid] = sid
+                    shared.append(sid)
+            return mapping[sid]
+        return remap
+
     # -- folders -----------------------------------------------------------
     def _ensure_folder(self, kc: KeyConfig):
         """Create folder content (a page with a Back key) for a folder key.
@@ -1206,6 +1363,11 @@ class MainWindow(QMainWindow):
         type was changed to something else) are removed."""
         try:
             current = set(iter_config_secret_ids(self.config))
+            # The clipboard pins its secrets: a cut key is no longer in the
+            # config, and neither is a copied one whose source was since
+            # cleared, but pasting either still needs the secret to clone.
+            if self._key_clipboard is not None:
+                current |= set(iter_key_secret_ids(self._key_clipboard))
             dropped = self._owned_secret_ids - current
             failed = set()
             if dropped:
@@ -1249,6 +1411,9 @@ class MainWindow(QMainWindow):
         if self._quitting:
             return
         self._quitting = True
+        # Unpin the clipboard's secrets so the reap below can delete those
+        # held only by a cut key; nothing outlives the process to paste them.
+        self._key_clipboard = None
         try:
             self.config.save()
         except Exception as e:
