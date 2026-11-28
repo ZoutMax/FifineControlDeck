@@ -977,7 +977,7 @@ class ActionEditor(QWidget):
             self, "Choose icon", "",
             # No *.svg: the renderer decodes with Pillow, which cannot read
             # SVG — offering it produced a silently blank key.
-            "Images (*.png *.jpg *.jpeg *.gif *.bmp)")
+            "Images (*.png *.jpg *.jpeg *.gif *.bmp *.webp)")
         if path:
             self._apply_picked_icon(path)
 
