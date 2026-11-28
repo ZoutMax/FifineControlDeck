@@ -54,11 +54,15 @@ def render_key(
     bg_color: str = "#101020",
     text_color: str = "#ffffff",
     pressed: bool = False,
+    label_pos: str = "bottom",
 ) -> Image.Image:
     """Return an RGB PIL image (size x size), upright (no device rotation yet).
-    If pressed, brighten the whole key as a simple press flash."""
+    If pressed, brighten the whole key as a simple press flash.
+    label_pos "top" swaps the icon/label stacking; it only matters when both
+    an icon and a label are drawn."""
     from . import assets
     icon_path = assets.resolve_icon(icon_path)
+    label_top = label_pos == "top"
     img = Image.new("RGB", (size, size), _hex(bg_color))
 
     # Whether an icon was actually PAINTED — not merely configured. The text
@@ -71,12 +75,17 @@ def render_key(
             icon = Image.open(icon_path).convert("RGBA")
             pad = int(size * 0.08)
             box = size - 2 * pad
-            # If there's also a label, leave room at the bottom.
+            # If there's also a label, leave room for it.
             if label:
                 box = int(box * 0.72)
             icon.thumbnail((box, box), Image.Resampling.LANCZOS)
             x = (size - icon.width) // 2
-            y = pad if label else (size - icon.height) // 2
+            if not label:
+                y = (size - icon.height) // 2
+            elif label_top:
+                y = size - pad - icon.height
+            else:
+                y = pad
             img.paste(icon, (x, y), icon)
             drew_icon = True
         except Exception as e:
@@ -110,7 +119,12 @@ def render_key(
         lines = _wrap(draw, label, font, max_w)
         line_h = fs + 2
         total_h = line_h * len(lines)
-        y0 = (size - total_h) if drew_icon else (size - total_h) // 2
+        if not drew_icon:
+            y0 = (size - total_h) // 2
+        elif label_top:
+            y0 = 0
+        else:
+            y0 = size - total_h
         y0 = max(0, min(y0, size - total_h))
         tcol = _hex(text_color, (255, 255, 255))
         for i, line in enumerate(lines):

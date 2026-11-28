@@ -594,7 +594,8 @@ class DeckController:
                         self._monitor_state.pop(index, None)
                     else:
                         img = rendering.render_key(
-                            dev.KEY_PIXEL_WIDTH, kc.label, kc.icon, kc.bg_color, kc.text_color)
+                            dev.KEY_PIXEL_WIDTH, kc.label, kc.icon, kc.bg_color, kc.text_color,
+                            label_pos=kc.label_pos)
                     if self._key_face_changed(index, img):
                         res = dev.set_key_image_pil(index, img)
                         self._note_write_result(res, index)
@@ -1013,7 +1014,7 @@ class DeckController:
             try:
                 img = rendering.render_key(
                     dev.KEY_PIXEL_WIDTH, kc.label, kc.icon, kc.bg_color,
-                    kc.text_color, pressed=pressed)
+                    kc.text_color, pressed=pressed, label_pos=kc.label_pos)
                 res = dev.set_key_image_pil(index, img)
                 dev.refresh()
                 if res is None or res != 0:

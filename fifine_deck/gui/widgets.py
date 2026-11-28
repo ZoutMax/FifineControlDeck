@@ -5,7 +5,7 @@ import logging
 
 from PyQt6.QtCore import (Qt, pyqtSignal, QSize, QMimeData, QPoint, QObject,
                           QEvent, QRegularExpression)
-from PyQt6.QtGui import (QPixmap, QColor, QIcon, QDrag,
+from PyQt6.QtGui import (QPixmap, QColor, QIcon, QDrag, QPainter, QPen,
                          QRegularExpressionValidator)
 from PyQt6.QtWidgets import (
     QToolButton, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
@@ -201,7 +201,8 @@ class KeyButton(QToolButton):
                              Qt.TransformationMode.SmoothTransformation)))
                 return
         img = rendering.render_key(self._size, kc.label, icon,
-                                   kc.bg_color, kc.text_color)
+                                   kc.bg_color, kc.text_color,
+                                   label_pos=kc.label_pos)
         self.setIcon(QIcon(QPixmap.fromImage(rendering.pil_to_qimage(img))))
 
     def flash(self, on: bool):
@@ -797,7 +798,15 @@ class ActionEditor(QWidget):
         self.label_edit.setValidator(
             QRegularExpressionValidator(QRegularExpression(r"[^\r\n]*")))
         self.label_edit.textChanged.connect(self._on_edit)
-        form.addRow("Label", self.label_edit)
+        self.label_pos_btn = QToolButton()
+        self.label_pos_btn.setCheckable(True)
+        self.label_pos_btn.toggled.connect(self._on_label_pos_toggled)
+        self._sync_label_pos_btn()
+        label_row = QHBoxLayout()
+        label_row.setContentsMargins(0, 0, 0, 0)
+        label_row.addWidget(self.label_edit)
+        label_row.addWidget(self.label_pos_btn)
+        form.addRow("Label", self._wrap(label_row))
 
         icon_row = QHBoxLayout()
         self.icon_edit = QLineEdit()
@@ -840,6 +849,36 @@ class ActionEditor(QWidget):
     def _wrap(self, layout):
         w = QWidget(); w.setLayout(layout); return w
 
+    def _label_pos_icon(self, top: bool) -> QIcon:
+        """A tiny key: rounded outline with a filled bar where the label sits."""
+        size = 18
+        dpr = self.devicePixelRatioF()
+        pix = QPixmap(int(size * dpr), int(size * dpr))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(Qt.GlobalColor.transparent)
+        col = self.palette().color(self.foregroundRole())
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(col, 1.5))
+        p.drawRoundedRect(1, 1, size - 2, size - 2, 3, 3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        bar_h = 4
+        p.drawRect(4, 4 if top else size - 4 - bar_h, size - 8, bar_h)
+        p.end()
+        return QIcon(pix)
+
+    def _sync_label_pos_btn(self):
+        top = self.label_pos_btn.isChecked()
+        self.label_pos_btn.setIcon(self._label_pos_icon(top))
+        self.label_pos_btn.setToolTip(
+            "Label above the icon (click to move it below)" if top
+            else "Label below the icon (click to move it above)")
+
+    def _on_label_pos_toggled(self, _checked):
+        self._sync_label_pos_btn()
+        self._on_edit()
+
     def set_key(self, kc: KeyConfig, index: int):
         self._building = True
         try:
@@ -857,6 +896,7 @@ class ActionEditor(QWidget):
         self.setEnabled(True)
         self.title.setText(f"Key {index}")
         self.label_edit.setText(kc.label)
+        self.label_pos_btn.setChecked(kc.label_pos == "top")
         self.icon_edit.setText(kc.icon)
         self.bg_btn.set_color(kc.bg_color)
         self.fg_btn.set_color(kc.text_color)
@@ -887,6 +927,7 @@ class ActionEditor(QWidget):
         self._index = None
         default = KeyConfig()
         self.label_edit.setText(default.label)
+        self.label_pos_btn.setChecked(default.label_pos == "top")
         self.icon_edit.setText(default.icon)
         self.bg_btn.set_color(default.bg_color)
         self.fg_btn.set_color(default.text_color)
@@ -941,6 +982,7 @@ class ActionEditor(QWidget):
         # safe direction).
         default = KeyConfig()
         self._kc.label = default.label
+        self._kc.label_pos = default.label_pos
         self._kc.icon = default.icon
         self._kc.bg_color = default.bg_color
         self._kc.text_color = default.text_color
@@ -1039,6 +1081,7 @@ class ActionEditor(QWidget):
             self.label_edit.setText(label_text)
             self._building = False
         self._kc.label = label_text
+        self._kc.label_pos = "top" if self.label_pos_btn.isChecked() else "bottom"
         self._kc.icon = self.icon_edit.text()
         self._kc.bg_color = self.bg_btn.color()
         self._kc.text_color = self.fg_btn.color()

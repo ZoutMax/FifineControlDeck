@@ -110,6 +110,7 @@ class KeyConfig:
     icon: str = ""              # absolute path to an image, or "" for generated tile
     bg_color: str = "#101020"
     text_color: str = "#ffffff"
+    label_pos: str = "bottom"   # "top" | "bottom", relative to the icon
     action: Action = field(default_factory=Action)
     # Optional long-press action (fires after HOLD_THRESHOLD while the key is
     # held; the primary action then fires only on a short press's release).
@@ -125,6 +126,8 @@ class KeyConfig:
             "text_color": self.text_color,
             "action": self.action.to_dict(),
         }
+        if self.label_pos == "top":
+            d["label_pos"] = "top"
         if self.hold_action.type != "none":
             d["hold_action"] = self.hold_action.to_dict()
         if self.folder is not None:
@@ -140,6 +143,7 @@ class KeyConfig:
             icon=_as_str(d.get("icon"), ""),
             bg_color=_as_str(d.get("bg_color"), "#101020"),
             text_color=_as_str(d.get("text_color"), "#ffffff"),
+            label_pos="top" if d.get("label_pos") == "top" else "bottom",
             action=Action.from_dict(d.get("action")),
             hold_action=Action.from_dict(d.get("hold_action")),
             folder=Folder.from_dict(fdata) if isinstance(fdata, dict) else None,
