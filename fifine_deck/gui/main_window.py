@@ -20,7 +20,7 @@ from ..model import (DeckConfig, Profile, Page, KeyConfig, Action, Folder,
                      _page_loss_summary)
 from ..actions import default_icon_for
 from ..controller import DeckController
-from .widgets import (KeyButton, ActionEditor, ActionCatalog, KnobEditor,
+from .widgets import (KEY_PREVIEW_SIZE, KeyButton, ActionEditor, ActionCatalog, KnobEditor,
                       ReorderDialog, _NoWheelWhenUnfocused, _protect_wheel)
 
 log = logging.getLogger(__name__)
@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         self._reload_profiles()
         self._rebuild_grid()
         self._last_page_key = self._current_page_key()
+        self.controller.warm_icon_cache((KEY_PREVIEW_SIZE,))
 
         # Follow the screen: blank the deck when the monitor/screensaver blanks,
         # light it back up when it returns. Always listens; _on_screen_blank
@@ -372,6 +373,7 @@ class MainWindow(QMainWindow):
         self._deselect()
         self.controller.apply_brightness()
         self.controller.render_page()
+        self.controller.warm_icon_cache((DEVICE_PROFILE["key_size"], KEY_PREVIEW_SIZE))
         # Adopt the imported config's secrets as owned WITHOUT reaping the old
         # ones: the pre-import backup we just wrote still references them, so
         # deleting them would break a restore-from-backup. Adopt BEFORE the

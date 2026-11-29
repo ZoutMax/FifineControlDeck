@@ -146,7 +146,39 @@ class DeckController:
             self._decode_thread.start()
         self._listen_thread = threading.Thread(target=self._listen, daemon=True)
         self._listen_thread.start()
+        self.warm_icon_cache()
         return opened
+
+    def _config_icons(self) -> list[tuple[str, bool]]:
+        """(icon, has_label) for every key in every profile, folders included."""
+        out: list[tuple[str, bool]] = []
+        with self._lock:
+            stack: list = list(self.config.profiles)
+            seen: set = set()
+            while stack:
+                holder = stack.pop()
+                for pg in getattr(holder, "pages", []):
+                    for kc in pg.keys.values():
+                        if kc.icon:
+                            out.append((kc.icon, bool(kc.label)))
+                        if kc.folder is not None and id(kc.folder) not in seen:
+                            seen.add(id(kc.folder))
+                            stack.append(kc.folder)
+        return out
+
+    def warm_icon_cache(self, sizes=None) -> threading.Thread:
+        """Pre-scale every configured icon off-thread, so switching to a page
+        or profile for the first time doesn't stall on decoding large source
+        images. sizes defaults to the device's key size; the GUI passes its
+        preview size."""
+        if sizes is None:
+            sizes = (int(DEVICE_PROFILE["key_size"]),)
+        sizes = sorted(set(map(int, sizes)))
+        icons = list(dict.fromkeys(self._config_icons()))
+        t = threading.Thread(target=rendering.warm_icons, args=(icons, sizes),
+                             daemon=True, name="icon-warm")
+        t.start()
+        return t
 
     def try_open(self) -> bool:
         """Re-enumerate and open the deck if not already connected.

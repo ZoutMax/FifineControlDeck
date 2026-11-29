@@ -1,5 +1,6 @@
 """Key rendering: colour parsing, image size, press flash, device JPEG encoding."""
 import io
+import os
 
 from PIL import Image, ImageStat
 
@@ -214,3 +215,56 @@ def test_render_key_survives_a_decompression_bomb(tmp_path, monkeypatch):
     monkeypatch.setattr(Image, "open", bomb)
     img = rendering.render_key(96, label="X", icon_path=str(icon))
     assert img.size == (96, 96)                          # rendered, did not raise
+
+
+# -- icon cache -------------------------------------------------------------
+
+def _count_opens(monkeypatch):
+    opened = []
+    real_open = Image.open
+
+    def spy(fp, *a, **kw):
+        opened.append(str(fp))
+        return real_open(fp, *a, **kw)
+
+    monkeypatch.setattr(Image, "open", spy)
+    return opened
+
+
+def test_rerendering_a_key_does_not_decode_its_icon_again(tmp_path, monkeypatch):
+    """Page switches repaint every key; decoding large source icons each time
+    was what made switching visibly slow."""
+    path = _icon(tmp_path, size=(1200, 1200))
+    opened = _count_opens(monkeypatch)
+    first = rendering.render_key(100, label="x", icon_path=path)
+    second = rendering.render_key(100, label="x", icon_path=path)
+    assert opened.count(path) == 1
+    assert first.tobytes() == second.tobytes()
+
+
+def test_an_edited_icon_file_is_picked_up(tmp_path):
+    path = _icon(tmp_path, color=(255, 0, 0, 255))
+    before = rendering.render_key(100, bg_color="#000000", icon_path=path)
+    Image.new("RGBA", (64, 64), (0, 0, 255, 255)).save(path)
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    after = rendering.render_key(100, bg_color="#000000", icon_path=path)
+    assert _near(before.getpixel((50, 50)), RED)
+    assert _near(after.getpixel((50, 50)), BLUE)
+
+
+def test_warm_icons_makes_the_first_render_a_cache_hit(tmp_path, monkeypatch):
+    path = _icon(tmp_path, size=(1200, 1200))
+    rendering.warm_icons([(path, True), (path, False)], [100, 96])
+    opened = _count_opens(monkeypatch)
+    for size in (100, 96):
+        rendering.render_key(size, label="x", icon_path=path)
+        rendering.render_key(size, icon_path=path)
+    assert opened == []
+
+
+def test_warm_icons_skips_missing_and_undecodable_files(tmp_path):
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"not an image")
+    rendering.warm_icons([(str(bad), False), (str(tmp_path / "gone.png"), False),
+                          ("", False)], [100])

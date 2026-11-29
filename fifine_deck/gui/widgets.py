@@ -154,13 +154,16 @@ class ReorderDialog(QDialog):
 # ---------------------------------------------------------------------------
 # Key button (grid cell) — selectable + accepts dropped actions
 # ---------------------------------------------------------------------------
+KEY_PREVIEW_SIZE = 96
+
+
 class KeyButton(QToolButton):
     selected = pyqtSignal(int)
     actionDropped = pyqtSignal(int, str)   # (index, action_type)
     keyMoved = pyqtSignal(int, int)        # (source_index, target_index) swap
     openFolder = pyqtSignal(int)           # double-click to enter a folder key
 
-    def __init__(self, index: int, size: int = 96):
+    def __init__(self, index: int, size: int = KEY_PREVIEW_SIZE):
         super().__init__()
         self.index = index
         self._size = size
