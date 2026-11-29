@@ -47,6 +47,55 @@ def _hex(color: str, fallback=(16, 16, 32)):
         return fallback
 
 
+def _icon_box(size: int, has_label: bool) -> int:
+    pad = int(size * 0.08)
+    box = size - 2 * pad
+    # If there's also a label, leave room for it.
+    return int(box * 0.72) if has_label else box
+
+
+@lru_cache(maxsize=256)
+def _scaled_icon(path: str, mtime_ns: int, file_size: int, box: int) -> Image.Image:
+    """The icon decoded and downscaled to fit box x box.
+
+    Users pick icons straight off disk, often 1000+ px source art, and decoding
+    plus LANCZOS-scaling one of those costs ~40 ms. Every page switch rendered
+    every key twice (device and GUI preview), so a page of ten such icons took
+    over half a second to appear. The (mtime, size) pair in the key makes an
+    edited file decode again instead of serving the stale picture.
+
+    The returned image is shared between callers: paste from it, never draw on it.
+    """
+    with Image.open(path) as im:
+        icon = im.convert("RGBA")
+    icon.thumbnail((box, box), Image.Resampling.LANCZOS)
+    return icon
+
+
+def _scaled_icon_for(path: str, box: int) -> Image.Image:
+    st = os.stat(path)
+    return _scaled_icon(path, st.st_mtime_ns, st.st_size, box)
+
+
+def warm_icons(icons, sizes) -> None:
+    """Decode and scale every (icon, has_label) pair at each size into the cache.
+
+    Meant for a background thread, so the first visit to a page is as fast as
+    a revisit. Bad or missing icons are skipped quietly; render_key reports
+    them when they are actually drawn.
+    """
+    from . import assets
+    for icon, has_label in icons:
+        path = assets.resolve_icon(icon)
+        if not path:
+            continue
+        for size in sizes:
+            try:
+                _scaled_icon_for(path, _icon_box(size, has_label))
+            except Exception:
+                pass
+
+
 def render_key(
     size: int,
     label: str = "",
@@ -68,13 +117,8 @@ def render_key(
     drew_icon = False
     if icon_path and os.path.exists(icon_path):
         try:
-            icon = Image.open(icon_path).convert("RGBA")
             pad = int(size * 0.08)
-            box = size - 2 * pad
-            # If there's also a label, leave room at the bottom.
-            if label:
-                box = int(box * 0.72)
-            icon.thumbnail((box, box), Image.Resampling.LANCZOS)
+            icon = _scaled_icon_for(icon_path, _icon_box(size, bool(label)))
             x = (size - icon.width) // 2
             y = pad if label else (size - icon.height) // 2
             img.paste(icon, (x, y), icon)

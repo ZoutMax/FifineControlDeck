@@ -896,3 +896,34 @@ def test_flash_release_without_press_is_a_noop():
         assert dev.refreshes == n, "release wrote although nothing was flashed"
     finally:
         c.stop()
+
+
+def test_warm_icon_cache_covers_every_profile_and_nested_folders(tmp_path, monkeypatch):
+    from PIL import Image
+    from fifine_deck import rendering
+    from fifine_deck.model import KeyConfig
+    paths = []
+    for name in ("root", "folder", "other"):
+        p = tmp_path / f"{name}.png"
+        Image.new("RGBA", (800, 800), (255, 0, 0, 255)).save(p)
+        paths.append(str(p))
+    root, inner, other = paths
+    folder = Folder(pages=[Page(keys={1: KeyConfig(icon=inner, label="in")})])
+    cfg = DeckConfig(profiles=[
+        Profile(pages=[Page(keys={1: KeyConfig(icon=root),
+                                  2: KeyConfig(label="dir", folder=folder)})]),
+        Profile(pages=[Page(keys={3: KeyConfig(icon=other, label="o")})]),
+    ])
+    c = DeckController(cfg)
+    try:
+        c.warm_icon_cache((100,)).join(timeout=10)
+        opened = []
+        real_open = Image.open
+        monkeypatch.setattr(Image, "open",
+                            lambda fp, *a, **kw: opened.append(fp) or real_open(fp, *a, **kw))
+        rendering.render_key(100, "", root)
+        rendering.render_key(100, "in", inner)
+        rendering.render_key(100, "o", other)
+        assert opened == []
+    finally:
+        c.stop()
